@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <iostream>
 #include <string>
 #include <chrono>
@@ -52,7 +53,7 @@ class Logger
 {
 protected:
   std::mutex _log_mutex;
-  LogLevel _log_level = LogLevel::Info;
+  std::atomic<LogLevel> _log_level{ LogLevel::Info };
 
 public:
   virtual ~Logger() = default;

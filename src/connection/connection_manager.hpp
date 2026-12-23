@@ -20,8 +20,11 @@
 
 #include <memory>
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <chrono>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 #include "driver/driver_context.hpp"
@@ -62,13 +65,17 @@ private:
   std::shared_ptr<DeviceHandle> _device;
   std::atomic<ConnectionState> _state;
   mutable std::mutex _mutex;
+  // Held for a whole connect or disconnect, including its notification, so they can't interleave
+  std::mutex _transition_mutex;
 
   // Connection management
-  bool try_connect();
+  void try_connect();
 
   // Connection thread management
   std::atomic_bool _running;
   std::thread _connect_thread;
+  std::mutex _wait_mutex;
+  std::condition_variable _wait_cv;
   void connect_loop();
 
   // Config
@@ -78,8 +85,7 @@ private:
   std::function<void(ConnectionState, std::shared_ptr<DeviceHandle>)> _state_change_callback;
 
   // State changes
-  void change_state(ConnectionState new_state);
-  void notify_state_change();
+  void change_state(ConnectionState new_state, std::shared_ptr<DeviceHandle> device);
 };
 
 }  // namespace spacemouse_driver

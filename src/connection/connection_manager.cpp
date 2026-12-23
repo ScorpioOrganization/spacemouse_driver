@@ -18,7 +18,6 @@
 
 #include "connection/connection_manager.hpp"
 
-#include <future>
 #include <thread>
 
 namespace spacemouse_driver {
@@ -35,30 +34,17 @@ ConnectionManager::ConnectionManager(
 
 ConnectionManager::~ConnectionManager() {
   stop();
-  if (_state == ConnectionState::Connected) {
-    disconnect();
-  }
 }
 
-bool ConnectionManager::try_connect() {
-  if (_state == ConnectionState::Connected) {
-    _context->logger->warning("Already connected to a device");
-    return true;
-  }
+void ConnectionManager::try_connect() {
+  std::lock_guard<std::mutex> transition(_transition_mutex);
+  if (_state == ConnectionState::Connected) { return; }
 
   auto device = _conn_method->connect(_context);
-  if (!device) {
-    change_state(ConnectionState::Disconnected);
-    return false;
-  }
+  if (!device) { return; }
 
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    _device = device;
-  }
-  change_state(ConnectionState::Connected);
   _context->logger->log("Connected to SpaceMouse device: " + device->get_name());
-  return true;
+  change_state(ConnectionState::Connected, device);
 }
 
 void ConnectionManager::start() {
@@ -72,45 +58,36 @@ void ConnectionManager::start() {
 }
 
 void ConnectionManager::stop() {
-  if (!_running) {
-    return;
+  {
+    std::lock_guard<std::mutex> lock(_wait_mutex);
+    _running = false;
   }
-  _running = false;
+  _wait_cv.notify_all();
   if (_connect_thread.joinable()) {
     _connect_thread.join();
+    _context->logger->debug("ConnectionManager stopped");
   }
-
-  if (_state == ConnectionState::Connected) {
-    disconnect();
-  }
-
-  _context->logger->debug("ConnectionManager stopped");
+  disconnect();
 }
 
 void ConnectionManager::connect_loop() {
   while (_running) {
-    std::this_thread::sleep_for(_connect_retry_interval.load());
     if (_state == ConnectionState::Disconnected) {
       try_connect();
     }
+    std::unique_lock<std::mutex> lock(_wait_mutex);
+    _wait_cv.wait_for(lock, _connect_retry_interval.load(), [this] { return !_running; });
   }
 }
 
 void ConnectionManager::disconnect() {
-  if (_state != ConnectionState::Connected) {
-    _context->logger->warning("Not connected to any device");
-    return;
-  }
+  std::lock_guard<std::mutex> transition(_transition_mutex);
+  if (_state != ConnectionState::Connected) { return; }
 
-  {
-    std::lock_guard<std::mutex> lock(_mutex);
-    if (_device) {
-      _context->logger->log("Disconnecting from SpaceMouse device: " + _device->get_name());
-      _context->hid_backend->close(_device);
-    }
-    _device = nullptr;
-  }
-  change_state(ConnectionState::Disconnected);
+  auto device = get_device();
+  _context->logger->log("Disconnecting from SpaceMouse device: " + device->get_name());
+  change_state(ConnectionState::Disconnected, nullptr);
+  _context->hid_backend->close(device);
 }
 
 ConnectionState ConnectionManager::get_state() const {
@@ -140,24 +117,16 @@ void ConnectionManager::set_connect_retry_interval(std::chrono::milliseconds int
   _connect_retry_interval = interval;
 }
 
-void ConnectionManager::change_state(ConnectionState new_state) {
-  if (_state == new_state) {
-    return;
-  }
-  _state = new_state;
-  notify_state_change();
-}
-
-void ConnectionManager::notify_state_change() {
-  std::shared_ptr<DeviceHandle> device_copy;
-  std::function<void(ConnectionState, std::shared_ptr<DeviceHandle>)> callback_copy;
+void ConnectionManager::change_state(ConnectionState new_state, std::shared_ptr<DeviceHandle> device) {
+  std::function<void(ConnectionState, std::shared_ptr<DeviceHandle>)> callback;
   {
     std::lock_guard<std::mutex> lock(_mutex);
-    device_copy = _device;
-    callback_copy = _state_change_callback;
+    _device = device;
+    _state = new_state;
+    callback = _state_change_callback;
   }
-  if (callback_copy) {
-    callback_copy(_state, device_copy);
+  if (callback) {
+    callback(new_state, device);
   }
 }
 

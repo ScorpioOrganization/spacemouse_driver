@@ -18,6 +18,8 @@
 
 #include "spacemouse_driver/driver.hpp"
 
+#include <string>
+
 #include "driver/driver_context.hpp"
 #include "connection/connection_manager.hpp"
 #include "input/input_processor.hpp"
@@ -52,11 +54,12 @@ Driver::~Driver() {
 }
 
 void Driver::run() {
+  if (!check_not_in_callback("run")) { return; }
+  std::lock_guard<std::mutex> lock(_lifecycle_mutex);
   if (_running) {
     _context->logger->warning("Driver is already running.");
     return;
   }
-
   _running = true;
 
   _callback_dispatcher->start();
@@ -67,18 +70,26 @@ void Driver::run() {
 }
 
 void Driver::stop() {
+  if (!check_not_in_callback("stop")) { return; }
+  std::lock_guard<std::mutex> lock(_lifecycle_mutex);
   if (!_running) {
-    _context->logger->warning("Driver is not running.");
+    _context->logger->debug("Driver is not running.");
     return;
   }
 
+  // The dispatcher goes last: it still has to report the release of everything held
+  _input_processor->stop();
+  _connection_manager->stop();
+  _callback_dispatcher->stop();
   _running = false;
 
-  _input_processor->stop();
-  _callback_dispatcher->stop();
-  _connection_manager->stop();
-
   _context->logger->log("Driver stopped");
+}
+
+bool Driver::check_not_in_callback(const char* method) const {
+  if (!_callback_dispatcher->is_dispatch_thread()) { return true; }
+  _context->logger->error(std::string("Driver::") + method + "() ignored: it can't be called from a callback");
+  return false;
 }
 
 Input Driver::read_input() const {
@@ -91,6 +102,10 @@ void Driver::register_stick_callback(std::function<void(StickInput)> callback) {
 
 void Driver::register_button_callback(Button button, std::function<void(ButtonInput)> callback) {
   _callback_dispatcher->register_button_callback(button, callback);
+}
+
+void Driver::register_connection_callback(std::function<void(ConnectionState)> callback) {
+  _callback_dispatcher->register_connection_callback(callback);
 }
 
 void Driver::delete_stick_callback() {
@@ -117,6 +132,10 @@ ConnectionState Driver::get_connection_state() const {
   return _connection_manager->get_state();
 }
 
+std::chrono::milliseconds Driver::time_since_last_poll() const {
+  return _input_processor->time_since_last_poll();
+}
+
 std::optional<Model> Driver::get_connected_model() const {
   return _connection_manager->get_connected_model();
 }
@@ -124,15 +143,15 @@ std::optional<Model> Driver::get_connected_model() const {
 void Driver::on_connection_state_change(ConnectionState state, std::shared_ptr<DeviceHandle> device) {
   if (state == ConnectionState::Connected) {
     _input_processor->set_device(device);
-  } else if (state == ConnectionState::Disconnected) {
-    _callback_dispatcher->process_input(Input{ });
+  } else {
     _input_processor->clear_device();
   }
+  _callback_dispatcher->process_connection_change(state);
 }
 
 void Driver::on_new_input(const Input& input, bool error) {
   // Input error = device disconnected
-  if (error && _connection_manager->get_state() == ConnectionState::Connected) {
+  if (error) {
     _context->logger->debug("Failed to read input data from the device, disconnecting");
     _connection_manager->disconnect();
     return;

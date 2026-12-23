@@ -23,9 +23,7 @@
 #include <functional>
 #include <chrono>
 #include <mutex>
-#include <condition_variable>
 
-#include "util/double_buffer.hpp"
 #include "spacemouse_driver/input_types.hpp"
 #include "driver/driver_context.hpp"
 
@@ -49,6 +47,7 @@ public:
 
   // Data access
   Input get_latest_input() const;
+  std::chrono::milliseconds time_since_last_poll() const;
 
   // Callback for new data
   void set_data_callback(DataCallback callback);
@@ -61,10 +60,9 @@ private:
   // Device and data
   std::mutex _device_mutex;
   std::shared_ptr<DeviceHandle> _device;
-  DoubleBuffer<Input> _last_input;
-
-  // Config
-  std::atomic<std::chrono::milliseconds> _data_timeout;
+  mutable std::mutex _input_mutex;
+  Input _last_input;
+  std::atomic<std::chrono::steady_clock::time_point> _last_poll{ std::chrono::steady_clock::now() };
 
   // Callback for new data
   std::mutex _callback_mutex;

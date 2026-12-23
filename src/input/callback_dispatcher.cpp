@@ -18,6 +18,10 @@
 
 #include "input/callback_dispatcher.hpp"
 
+#include <exception>
+#include <optional>
+#include <string>
+
 #include "driver/driver_context.hpp"
 
 namespace spacemouse_driver {
@@ -42,25 +46,32 @@ void CallbackDispatcher::start() {
   }
 
   _running = true;
+  _prev_input = Input{ };
+  _zero_state_reported = false;
   _dispatch_thread = std::thread(
     [this]() {
+      _dispatch_thread_id = std::this_thread::get_id();
       dispatch_loop();
+      _dispatch_thread_id = std::thread::id{ };
     });
   _context->logger->debug("CallbackDispatcher started");
 }
 
 void CallbackDispatcher::stop() {
-  if (!_running) {
-    return;
+  {
+    std::lock_guard<std::mutex> lock(_input_mutex);
+    _running = false;
   }
-
-  _running = false;
   _input_cv.notify_all();
 
   if (_dispatch_thread.joinable()) {
     _dispatch_thread.join();
+    _context->logger->debug("CallbackDispatcher stopped");
   }
-  _context->logger->debug("CallbackDispatcher stopped");
+}
+
+bool CallbackDispatcher::is_dispatch_thread() const {
+  return _dispatch_thread_id.load() == std::this_thread::get_id();
 }
 
 void CallbackDispatcher::process_input(const Input& input) {
@@ -72,6 +83,20 @@ void CallbackDispatcher::process_input(const Input& input) {
   if (_instant_callbacks) {
     _input_cv.notify_all();
   }
+}
+
+void CallbackDispatcher::process_connection_change(ConnectionState state) {
+  {
+    std::lock_guard<std::mutex> lock(_input_mutex);
+    _connection_changes.push_back(state);
+    if (state == ConnectionState::Disconnected) { _new_input = false; }
+  }
+  _input_cv.notify_all();
+}
+
+void CallbackDispatcher::register_connection_callback(std::function<void(ConnectionState)> callback) {
+  std::lock_guard<std::mutex> lock(_callback_mutex);
+  _connection_callback = callback;
 }
 
 void CallbackDispatcher::register_stick_callback(std::function<void(StickInput)> callback) {
@@ -105,71 +130,62 @@ void CallbackDispatcher::set_instant_callbacks(bool enabled) {
 }
 
 void CallbackDispatcher::dispatch_loop() {
-  while (_running) {
-    Input input_to_process;
-
+  bool stopping = false;
+  while (!stopping) {
+    std::vector<ConnectionState> connection_changes;
+    std::optional<Input> input;
     {
       std::unique_lock<std::mutex> lock(_input_mutex);
-      auto callback_interval = _callback_interval.load();
       _input_cv.wait_for(
-        lock, callback_interval, [this] {
-          return !_running || (_new_input && _instant_callbacks);
+        lock, _callback_interval.load(), [this] {
+          return !_running || !_connection_changes.empty() || (_new_input && _instant_callbacks);
         });
-
-      if (!_running) { break; }
-
+      stopping = !_running;
+      connection_changes.swap(_connection_changes);
       if (_new_input) {
-        input_to_process = _current_input;
+        input = _current_input;
         _new_input = false;
-      } else {
-        continue;
       }
     }
 
-    // Process button callbacks
-    for (size_t i = 0; i < ButtonCount; ++i) {
-      Button button = magic_enum::enum_value<Button>(i);
-      if (input_to_process.buttons[i] != _prev_input.buttons[i]) {
-        invoke_button_callback(button, input_to_process.buttons[i]);
-      }
+    for (const auto state : connection_changes) {
+      if (state == ConnectionState::Disconnected) { dispatch_input(Input{ }); }
+      invoke(_connection_callback, state);
     }
-
-    // Process stick callbacks
-    if (input_to_process.stick == StickInput{ }) {
-      if (!_zero_state_reported) {
-        invoke_stick_callback(StickInput{ });
-        _zero_state_reported = true;
-      }
-    } else {
-      invoke_stick_callback(input_to_process.stick);
-      _zero_state_reported = false;
-    }
-
-    _prev_input = input_to_process;
+    if (input) { dispatch_input(*input); }
   }
 }
 
-void CallbackDispatcher::invoke_stick_callback(const StickInput& input) {
-  std::function<void(StickInput)> callback;
-  {
-    std::lock_guard<std::mutex> lock(_callback_mutex);
-    callback = _stick_callback;
+void CallbackDispatcher::dispatch_input(const Input& input) {
+  for (size_t i = 0; i < ButtonCount; ++i) {
+    if (input.buttons[i] != _prev_input.buttons[i]) {
+      invoke(_button_callbacks[i], input.buttons[i]);
+    }
   }
 
-  if (callback) {
-    callback(input);
+  const bool neutral = input.stick == StickInput{ };
+  if (!neutral || !_zero_state_reported) {
+    invoke(_stick_callback, input.stick);
   }
+  _zero_state_reported = neutral;
+  _prev_input = input;
 }
 
-void CallbackDispatcher::invoke_button_callback(Button button, ButtonInput input) {
-  std::function<void(ButtonInput)> callback;
+template<typename T>
+void CallbackDispatcher::invoke(const std::function<void(T)>& registered, const T& value) {
+  std::function<void(T)> callback;
   {
     std::lock_guard<std::mutex> lock(_callback_mutex);
-    callback = _button_callbacks[*magic_enum::enum_index(button)];
+    callback = registered;
   }
+  if (!callback) { return; }
 
-  if (callback) {
-    callback(input);
+  try {
+    callback(value);
+  } catch (const std::exception& e) {
+    _context->logger->error(std::string("Callback threw an exception: ") + e.what());
+  } catch (...) {
+    _context->logger->error("Callback threw an unknown exception");
   }
 }
 

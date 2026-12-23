@@ -25,8 +25,7 @@ namespace spacemouse_driver {
 
 InputProcessor::InputProcessor(std::shared_ptr<DriverContext> context)
 : _context(context),
-  _running(false),
-  _data_timeout(std::chrono::milliseconds(1000)) {
+  _running(false) {
   _context->logger->debug("InputProcessor initialized");
 }
 
@@ -41,6 +40,7 @@ void InputProcessor::start() {
   }
 
   _running = true;
+  _last_poll = std::chrono::steady_clock::now();
   _process_thread = std::thread(
     [this]() {
       process_loop();
@@ -66,13 +66,22 @@ void InputProcessor::set_device(std::shared_ptr<DeviceHandle> device) {
 }
 
 void InputProcessor::clear_device() {
-  std::lock_guard<std::mutex> lock(_device_mutex);
-  _device = nullptr;
-  _last_input.write(Input{ });
+  {
+    std::lock_guard<std::mutex> lock(_device_mutex);
+    _device = nullptr;
+  }
+  std::lock_guard<std::mutex> lock(_input_mutex);
+  _last_input = Input{ };
 }
 
 Input InputProcessor::get_latest_input() const {
-  return _last_input.read();
+  std::lock_guard<std::mutex> lock(_input_mutex);
+  return _last_input;
+}
+
+std::chrono::milliseconds InputProcessor::time_since_last_poll() const {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now() - _last_poll.load());
 }
 
 void InputProcessor::set_data_callback(DataCallback callback) {
@@ -84,6 +93,7 @@ void InputProcessor::process_loop() {
   uint8_t buf[BUFFER_SIZE];
 
   while (_running) {
+    _last_poll = std::chrono::steady_clock::now();
     std::shared_ptr<DeviceHandle> current_device;
     {
       std::lock_guard<std::mutex> lock(_device_mutex);
@@ -113,7 +123,7 @@ void InputProcessor::process_loop() {
         callback(error_input, error);
       }
 
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
 
@@ -123,8 +133,11 @@ void InputProcessor::process_loop() {
     }
 
     Input curr_input = apply_report(
-      _last_input.read(), buf, static_cast<size_t>(res), current_device->config);
-    _last_input.write(curr_input);
+      get_latest_input(), buf, static_cast<size_t>(res), current_device->config);
+    {
+      std::lock_guard<std::mutex> lock(_input_mutex);
+      _last_input = curr_input;
+    }
 
     DataCallback callback;
     {

@@ -41,6 +41,7 @@ struct FakeUsb {
   std::condition_variable cv;
   bool plugged = true;
   bool open_fails = false;
+  bool stalled = false;
   uint16_t pid = 0xc633;
   int interface = 1;
   int open_handles = 0;
@@ -97,6 +98,9 @@ public:
     _usb->cv.wait_for(lock, std::chrono::milliseconds(20), [this] {
         return !_usb->plugged || !_usb->reports.empty();
       });
+    while (_usb->stalled) {
+      _usb->cv.wait_for(lock, std::chrono::milliseconds(5));
+    }
     if (!_usb->plugged) { return -1; }
     if (_usb->reports.empty()) { return 0; }
     const Report report = std::move(_usb->reports.front());

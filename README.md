@@ -132,6 +132,28 @@ target_link_libraries(your_target spacemouse_driver)
 | SpaceMouse Wireless | 0xC63A / 0xC652 | 6DOF + 2 buttons |
 
 
+## 🧪 Tests
+
+The tests use a fake device, no SpaceMouse is needed. They require GoogleTest (`libgtest-dev`).
+
+```bash
+cmake -S . -B build -DSPACEMOUSE_DRIVER_BUILD_TESTS=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+## 🛟 Controlling machinery
+
+The device sends nothing at rest and repeats its report while the stick is deflected (every 16 ms on a
+SpaceMouse Enterprise). A held button is reported once. To notice lost input:
+
+- `register_connection_callback()` reports a disconnect, after everything held was reported as released.
+- No stick callback for a while after a non-zero value means that the device went silent.
+- A growing `time_since_last_poll()` means that the driver can't read the device.
+
+Callbacks run one at a time on a single thread, so a slow callback delays all the others. `run()` and `stop()`
+can't be called from a callback.
+
 ## 📚 API Documentation
 
 You can find API documentation in form of Doxygen comments within the public headers.

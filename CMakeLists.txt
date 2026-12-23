@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(spacemouse_driver VERSION 1.0.0 LANGUAGES CXX)
+project(spacemouse_driver VERSION 1.1.0 LANGUAGES CXX)
 
 # ---- Build options ----
 set(CMAKE_CXX_STANDARD 17)

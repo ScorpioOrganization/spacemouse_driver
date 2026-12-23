@@ -18,10 +18,12 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -118,6 +120,167 @@ TEST_F(DriverTest, ButtonTapKeepsHeldStick) {
     EXPECT_EQ(stick, STICK_HELD_VALUE);
   }
   EXPECT_EQ(seen_presses(), (std::vector<bool>{ true, false }));
+}
+
+TEST_F(DriverTest, UnplugReleasesEverythingAndReplugDeliversInput) {
+  ASSERT_TRUE(connect());
+  for (int i = 0; i < 20; ++i) {
+    usb->send(STICK_HELD);
+    usb->send(BUTTON1_CODE_DOWN);
+    ASSERT_TRUE(eventually([this] {
+        const auto input = driver->read_input();
+        return input.stick == STICK_HELD_VALUE && input[Button::Button1];
+      })) << "no input after reconnect " << i;
+    ASSERT_TRUE(eventually([this, i] { return seen_presses().size() == 2u * static_cast<size_t>(i) + 1; }));
+
+    usb->set_plugged(false);
+    ASSERT_TRUE(eventually([this, i] { return seen_presses().size() == 2u * static_cast<size_t>(i) + 2; }));
+    EXPECT_FALSE(seen_presses().back());
+    ASSERT_TRUE(eventually([this] { return seen_sticks().back() == StickInput{ }; }));
+    EXPECT_EQ(driver->read_input(), Input{ });
+    usb->set_plugged(true);
+  }
+  EXPECT_LE(usb->get(&FakeUsb::open_handles), 1);
+}
+
+// A retry interval of zero makes the connect thread race the disconnect that is still in progress
+TEST_F(DriverTest, ImmediateReconnectNeverLosesTheDevice) {
+  driver->set_connection_retry_interval(0ms);
+  ASSERT_TRUE(connect());
+  for (int i = 0; i < 300; ++i) {
+    usb->set_plugged(false);
+    usb->set_plugged(true);
+    if (i % 3 == 0) { std::this_thread::yield(); }
+    ASSERT_TRUE(eventually([this] {
+        usb->send(STICK_HELD);
+        return driver->read_input().stick == STICK_HELD_VALUE;
+      })) << "input lost after reconnect " << i;
+  }
+}
+
+TEST_F(DriverTest, ConnectionCallbackFollowsTheRelease) {
+  std::vector<std::pair<ConnectionState, StickInput>> changes;
+  driver->register_connection_callback([this, &changes](ConnectionState state) {
+      std::lock_guard<std::mutex> lock(mutex);
+      changes.emplace_back(state, sticks.empty() ? StickInput{ } : sticks.back());
+    });
+  auto count = [this, &changes] {
+      std::lock_guard<std::mutex> lock(mutex);
+      return changes.size();
+    };
+
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  ASSERT_TRUE(eventually([this] { return !seen_sticks().empty() && seen_sticks().back() == STICK_HELD_VALUE; }));
+  usb->set_plugged(false);
+  ASSERT_TRUE(eventually([&count] { return count() == 2; }));
+  usb->set_plugged(true);
+  ASSERT_TRUE(eventually([&count] { return count() == 3; }));
+  driver->stop();
+
+  const std::vector<std::pair<ConnectionState, StickInput>> expected = {
+    { ConnectionState::Connected, { } }, { ConnectionState::Disconnected, { } },
+    { ConnectionState::Connected, { } }, { ConnectionState::Disconnected, { } },
+  };
+  EXPECT_EQ(changes, expected);
+}
+
+TEST_F(DriverTest, PollTimeGrowsOnlyWhenReadingIsStuck) {
+  usb->set_plugged(false);
+  driver->run();
+  std::this_thread::sleep_for(300ms);
+  EXPECT_LT(driver->time_since_last_poll(), 200ms);
+  usb->set_plugged(true);
+  ASSERT_TRUE(eventually([this] { return driver->get_connection_state() == ConnectionState::Connected; }));
+  std::this_thread::sleep_for(300ms);
+  EXPECT_LT(driver->time_since_last_poll(), 200ms);
+
+  usb->set(&FakeUsb::stalled, true);
+  EXPECT_TRUE(eventually([this] { return driver->time_since_last_poll() > 300ms; }));
+  usb->set(&FakeUsb::stalled, false);
+  EXPECT_TRUE(eventually([this] { return driver->time_since_last_poll() < 200ms; }));
+}
+
+TEST_F(DriverTest, KeepsRetryingWhenOpenFails) {
+  usb->set(&FakeUsb::open_fails, true);
+  driver->run();
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(driver->get_connection_state(), ConnectionState::Disconnected);
+  usb->set(&FakeUsb::open_fails, false);
+  EXPECT_TRUE(eventually([this] { return driver->get_connection_state() == ConnectionState::Connected; }));
+}
+
+TEST_F(DriverTest, StopReleasesHeldInput) {
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  usb->send(BUTTON1_CODE_DOWN);
+  ASSERT_TRUE(eventually([this] { return seen_presses().size() == 1 && !seen_sticks().empty(); }));
+
+  driver->stop();
+  EXPECT_EQ(seen_presses(), (std::vector<bool>{ true, false }));
+  EXPECT_EQ(seen_sticks().back(), StickInput{ });
+  EXPECT_EQ(usb->get(&FakeUsb::open_handles), 0);
+
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  EXPECT_TRUE(eventually([this] { return seen_sticks().back() == STICK_HELD_VALUE; }));
+}
+
+TEST_F(DriverTest, StopIsPromptAndSafeInAnyPhase) {
+  driver->set_connection_retry_interval(10s);
+  usb->set_plugged(false);
+  driver->run();
+  std::this_thread::sleep_for(20ms);
+  const auto start = std::chrono::steady_clock::now();
+  driver->stop();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
+
+  driver->set_connection_retry_interval(0ms);
+  usb->set_plugged(true);
+  for (int i = 0; i < 50; ++i) {
+    driver->run();
+    std::this_thread::sleep_for(std::chrono::microseconds(100 * i));
+    driver->stop();
+    ASSERT_EQ(usb->get(&FakeUsb::open_handles), 0);
+  }
+}
+
+TEST_F(DriverTest, ConcurrentRunAndStop) {
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([this] {
+        for (int i = 0; i < 20; ++i) {
+          driver->run();
+          driver->stop();
+        }
+      });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  driver->stop();
+  EXPECT_EQ(usb->get(&FakeUsb::open_handles), 0);
+}
+
+TEST_F(DriverTest, ThrowingCallbackDoesNotStopTheDriver) {
+  driver->register_button_callback(Button::Button1, [](ButtonInput) { throw std::runtime_error("user bug"); });
+  ASSERT_TRUE(connect());
+  usb->send(BUTTON1_CODE_DOWN);
+  usb->send(STICK_HELD);
+  EXPECT_TRUE(eventually([this] { return !seen_sticks().empty() && seen_sticks().back() == STICK_HELD_VALUE; }));
+}
+
+TEST_F(DriverTest, StopFromCallbackIsRefused) {
+  std::atomic<bool> called{ false };
+  driver->register_button_callback(Button::Button1, [this, &called](ButtonInput) {
+      driver->stop();
+      called = true;
+    });
+  ASSERT_TRUE(connect());
+  usb->send(BUTTON1_CODE_DOWN);
+  EXPECT_TRUE(eventually([&called] { return called.load(); }));
+  EXPECT_EQ(driver->get_connection_state(), ConnectionState::Connected);
+  driver->stop();
 }
 
 }  // namespace spacemouse_driver::test
