@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -31,6 +32,7 @@
 #include "connection/connection_method.hpp"
 #include "driver/driver_context.hpp"
 #include "fake_hid_backend.hpp"
+#include "input/callback_dispatcher.hpp"
 #include "spacemouse_driver/spacemouse_driver.hpp"
 
 namespace spacemouse_driver::test {
@@ -176,7 +178,7 @@ TEST_F(DriverTest, AxesAreNotHiddenByAButtonReportInTheSameInterval) {
   usb->send(STICK_HELD);
   usb->send(BUTTON1_CODE_DOWN);
   ASSERT_TRUE(eventually([this] { return seen_presses().size() == 1; }));
-  EXPECT_TRUE(eventually([this] { return !seen_sticks().empty(); }));
+  ASSERT_TRUE(eventually([this] { return !seen_sticks().empty(); }));
   EXPECT_EQ(seen_sticks().front(), STICK_HELD_VALUE);
 }
 
@@ -205,8 +207,37 @@ TEST_F(DriverTest, StopReleasesBeforeAStuckReadReturns) {
   EXPECT_TRUE(eventually([this] {
       return seen_presses() == std::vector<bool>{ true, false } && seen_sticks().back() == StickInput{ };
     }, 500ms));
+  // The stuck read returns with a report from before the stop
+  usb->send({ 0x01, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
   usb->set(&FakeUsb::stalled, false);
   stopper.join();
+  EXPECT_EQ(driver->read_input(), Input{ });
+  EXPECT_EQ(seen_presses(), (std::vector<bool>{ true, false }));
+  EXPECT_EQ(std::count(sticks.begin(), sticks.end(), StickInput{ 100 / 350.0, 0, 0, 0, 0, 0 }), 0);
+}
+
+TEST(CallbackDispatcherTest, IgnoresInputAfterReleaseAll) {
+  auto context = std::make_shared<DriverContext>(
+    std::make_unique<FakeHidBackend>(std::make_shared<FakeUsb>()), std::make_unique<ConsoleLogger>());
+  context->logger->set_log_level(LogLevel::Error);
+  CallbackDispatcher dispatcher(context);
+  dispatcher.set_callback_interval(1ms);
+  std::atomic<int> held{ 0 };
+  dispatcher.register_stick_callback([&held](StickInput input) { held += input != StickInput{ }; });
+  Input input;
+  input.stick = STICK_HELD_VALUE;
+
+  dispatcher.start();
+  dispatcher.release_all();
+  dispatcher.process_input(input, true);
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(held, 0);
+  dispatcher.stop();
+
+  dispatcher.start();
+  dispatcher.process_input(input, true);
+  EXPECT_TRUE(eventually([&held] { return held == 1; }));
+  dispatcher.stop();
 }
 
 TEST_F(DriverTest, ModelListFallsBackToTheNextDevice) {

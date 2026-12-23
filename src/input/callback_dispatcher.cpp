@@ -77,10 +77,14 @@ bool CallbackDispatcher::is_dispatch_thread() const {
 }
 
 void CallbackDispatcher::release_all() {
-  process_input(Input{ }, true);
-  std::lock_guard<std::mutex> lock(_input_mutex);
-  _current_input = Input{ };
-  _accept_input = false;
+  {
+    std::lock_guard<std::mutex> lock(_input_mutex);
+    _current_input = Input{ };
+    _new_input = true;
+    _stick_updated = true;
+    _accept_input = false;
+  }
+  _input_cv.notify_all();
 }
 
 void CallbackDispatcher::process_input(const Input& input, bool stick_updated) {
@@ -154,7 +158,8 @@ void CallbackDispatcher::dispatch_loop() {
       std::unique_lock<std::mutex> lock(_input_mutex);
       _input_cv.wait_for(
         lock, _callback_interval.load(), [this] {
-          return !_running || !_connection_changes.empty() || (_new_input && _instant_callbacks);
+          return !_running || !_connection_changes.empty() ||
+          (_new_input && (_instant_callbacks || !_accept_input));
         });
       stopping = !_running;
       connection_changes.swap(_connection_changes);
