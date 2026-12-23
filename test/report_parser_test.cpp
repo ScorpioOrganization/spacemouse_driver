@@ -22,6 +22,7 @@
 #include <array>
 #include <iterator>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "device/device_registry.hpp"
@@ -42,7 +43,7 @@ Input held_state() {
 }
 
 Input parse(const Input& last, const Report& report, const DeviceConfig& config = ENTERPRISE) {
-  return apply_report(last, report.data(), report.size(), config);
+  return apply_report(last, report.data(), report.size(), config).input;
 }
 
 TEST(ReportParserTest, DefaultInputIsNeutral) {
@@ -94,6 +95,17 @@ TEST(ReportParserTest, UnknownAndTruncatedReportsChangeNothing) {
   for (const auto& report : reports) {
     EXPECT_EQ(parse(held_state(), report), held_state()) << "report size " << report.size();
   }
+}
+
+TEST(ReportParserTest, TellsWhatTheReportContained) {
+  auto content = [](const Report& report) {
+      const auto result = apply_report({ }, report.data(), report.size(), ENTERPRISE);
+      return std::make_pair(result.has_axes, result.has_buttons);
+    };
+  EXPECT_EQ(content({ 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }), std::make_pair(true, false));
+  EXPECT_EQ(content({ 0x1c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }), std::make_pair(false, true));
+  EXPECT_EQ(content({ 0x01, 0, 0, 0, 0, 0, 0 }), std::make_pair(false, false));
+  EXPECT_EQ(content({ 0x03, 0, 0, 0, 0 }), std::make_pair(false, false));
 }
 
 TEST(ReportParserTest, WirelessButtonsAreBits) {

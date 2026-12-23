@@ -26,8 +26,14 @@
 
 namespace spacemouse_driver {
 
+struct ReportResult {
+  Input input;
+  bool has_axes = false;
+  bool has_buttons = false;
+};
+
 /// Applies one HID report to the previous state. A report carries either axes or buttons,
 /// so whatever it doesn't contain is kept; unknown and truncated reports change nothing.
-Input apply_report(const Input& last, const uint8_t* data, size_t length, const DeviceConfig& config);
+ReportResult apply_report(const Input& last, const uint8_t* data, size_t length, const DeviceConfig& config);
 
 }  // namespace spacemouse_driver

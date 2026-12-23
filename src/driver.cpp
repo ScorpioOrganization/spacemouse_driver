@@ -43,8 +43,8 @@ Driver::Driver(
   );
 
   _input_processor->set_data_callback(
-    std::bind(&Driver::on_new_input, this, std::placeholders::_1, std::placeholders::_2)
-  );
+    [this](const Input& input, bool stick_updated) { _callback_dispatcher->process_input(input, stick_updated); });
+  _input_processor->set_error_callback([this] { _connection_manager->disconnect(); });
 
   _context->logger->debug("Driver initialized successfully");
 }
@@ -77,7 +77,8 @@ void Driver::stop() {
     return;
   }
 
-  // The dispatcher goes last: it still has to report the release of everything held
+  // Released first because the read thread can take long to stop, the dispatcher stopped last to report it
+  _callback_dispatcher->release_all();
   _input_processor->stop();
   _connection_manager->stop();
   _callback_dispatcher->stop();
@@ -147,17 +148,6 @@ void Driver::on_connection_state_change(ConnectionState state, std::shared_ptr<D
     _input_processor->clear_device();
   }
   _callback_dispatcher->process_connection_change(state);
-}
-
-void Driver::on_new_input(const Input& input, bool error) {
-  // Input error = device disconnected
-  if (error) {
-    _context->logger->debug("Failed to read input data from the device, disconnecting");
-    _connection_manager->disconnect();
-    return;
-  }
-
-  _callback_dispatcher->process_input(input);
 }
 
 }  // namespace spacemouse_driver

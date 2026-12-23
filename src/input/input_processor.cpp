@@ -79,6 +79,11 @@ Input InputProcessor::get_latest_input() const {
   return _last_input;
 }
 
+void InputProcessor::set_error_callback(std::function<void()> callback) {
+  std::lock_guard<std::mutex> lock(_callback_mutex);
+  _error_callback = callback;
+}
+
 std::chrono::milliseconds InputProcessor::time_since_last_poll() const {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
     std::chrono::steady_clock::now() - _last_poll.load());
@@ -108,21 +113,13 @@ void InputProcessor::process_loop() {
     int res = _context->hid_backend->read(current_device, buf, BUFFER_SIZE);
 
     if (res < 0) {
-      // Read error = disconnected
       _context->logger->debug("Read error from device");
-
-      DataCallback callback;
+      std::function<void()> callback;
       {
         std::lock_guard<std::mutex> lock(_callback_mutex);
-        callback = _data_callback;
+        callback = _error_callback;
       }
-
-      if (callback) {
-        Input error_input;
-        bool error = true;
-        callback(error_input, error);
-      }
-
+      if (callback) { callback(); }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
@@ -132,11 +129,12 @@ void InputProcessor::process_loop() {
       continue;
     }
 
-    Input curr_input = apply_report(
+    const auto report = apply_report(
       get_latest_input(), buf, static_cast<size_t>(res), current_device->config);
+    if (!report.has_axes && !report.has_buttons) { continue; }
     {
       std::lock_guard<std::mutex> lock(_input_mutex);
-      _last_input = curr_input;
+      _last_input = report.input;
     }
 
     DataCallback callback;
@@ -144,10 +142,7 @@ void InputProcessor::process_loop() {
       std::lock_guard<std::mutex> lock(_callback_mutex);
       callback = _data_callback;
     }
-
-    if (callback) {
-      callback(curr_input, false);
-    }
+    if (callback) { callback(report.input, report.has_axes); }
   }
 }
 

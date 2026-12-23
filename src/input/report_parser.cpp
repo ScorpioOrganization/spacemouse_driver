@@ -22,25 +22,29 @@
 
 namespace spacemouse_driver {
 
-Input apply_report(const Input& last, const uint8_t* data, size_t length, const DeviceConfig& config) {
-  if (length == 0) { return last; }
+ReportResult apply_report(const Input& last, const uint8_t* data, size_t length, const DeviceConfig& config) {
+  ReportResult result{ last };
+  if (length == 0) { return result; }
 
-  Input input = last;
   for (size_t i = 0; i < AxisCount; ++i) {
     const auto& mapping = config.axis_mappings[i];
     if (mapping.report_id != data[0]) { continue; }
     const auto raw = mapping.parse(data, length);
-    if (!raw) { return last; }
-    input.stick.axis[i] = static_cast<double>(*raw) / config.axis_div;
+    if (!raw) { return { last }; }
+    result.has_axes = true;
+    result.input.stick.axis[i] = static_cast<double>(*raw) / config.axis_div;
   }
 
   for (size_t i = 0; i < ButtonCount; ++i) {
     const auto& mapping = config.button_mappings[i];
     if (!mapping) { continue; }
     const auto pressed = std::visit([&](const auto& m) { return m.parse(data, length); }, *mapping);
-    if (pressed) { input.buttons[i] = *pressed; }
+    if (pressed) {
+      result.has_buttons = true;
+      result.input.buttons[i] = *pressed;
+    }
   }
-  return input;
+  return result;
 }
 
 }  // namespace spacemouse_driver

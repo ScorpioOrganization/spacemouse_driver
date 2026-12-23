@@ -21,6 +21,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "driver/driver_context.hpp"
 
@@ -46,6 +47,7 @@ void CallbackDispatcher::start() {
   }
 
   _running = true;
+  _accept_input = true;
   _prev_input = Input{ };
   _zero_state_reported = false;
   _dispatch_thread = std::thread(
@@ -74,11 +76,21 @@ bool CallbackDispatcher::is_dispatch_thread() const {
   return _dispatch_thread_id.load() == std::this_thread::get_id();
 }
 
-void CallbackDispatcher::process_input(const Input& input) {
+void CallbackDispatcher::release_all() {
+  process_input(Input{ }, true);
+  std::lock_guard<std::mutex> lock(_input_mutex);
+  _current_input = Input{ };
+  _accept_input = false;
+}
+
+void CallbackDispatcher::process_input(const Input& input, bool stick_updated) {
   {
     std::lock_guard<std::mutex> lock(_input_mutex);
+    if (!_accept_input) { return; }
     _current_input = input;
     _new_input = true;
+    // Reports arriving within one interval are merged, a later button report must not hide the axes
+    _stick_updated |= stick_updated;
   }
   if (_instant_callbacks) {
     _input_cv.notify_all();
@@ -89,7 +101,10 @@ void CallbackDispatcher::process_connection_change(ConnectionState state) {
   {
     std::lock_guard<std::mutex> lock(_input_mutex);
     _connection_changes.push_back(state);
-    if (state == ConnectionState::Disconnected) { _new_input = false; }
+    if (state == ConnectionState::Disconnected) {
+      _new_input = false;
+      _stick_updated = false;
+    }
   }
   _input_cv.notify_all();
 }
@@ -134,6 +149,7 @@ void CallbackDispatcher::dispatch_loop() {
   while (!stopping) {
     std::vector<ConnectionState> connection_changes;
     std::optional<Input> input;
+    bool stick_updated = false;
     {
       std::unique_lock<std::mutex> lock(_input_mutex);
       _input_cv.wait_for(
@@ -145,30 +161,33 @@ void CallbackDispatcher::dispatch_loop() {
       if (_new_input) {
         input = _current_input;
         _new_input = false;
+        stick_updated = std::exchange(_stick_updated, false);
       }
     }
 
     for (const auto state : connection_changes) {
-      if (state == ConnectionState::Disconnected) { dispatch_input(Input{ }); }
+      if (state == ConnectionState::Disconnected) { dispatch_input(Input{ }, true); }
       invoke(_connection_callback, state);
     }
-    if (input) { dispatch_input(*input); }
+    if (input) { dispatch_input(*input, stick_updated); }
   }
 }
 
-void CallbackDispatcher::dispatch_input(const Input& input) {
+void CallbackDispatcher::dispatch_input(const Input& input, bool stick_updated) {
   for (size_t i = 0; i < ButtonCount; ++i) {
     if (input.buttons[i] != _prev_input.buttons[i]) {
       invoke(_button_callbacks[i], input.buttons[i]);
     }
   }
 
+  _prev_input = input;
+
+  if (!stick_updated) { return; }
   const bool neutral = input.stick == StickInput{ };
   if (!neutral || !_zero_state_reported) {
     invoke(_stick_callback, input.stick);
   }
   _zero_state_reported = neutral;
-  _prev_input = input;
 }
 
 template<typename T>

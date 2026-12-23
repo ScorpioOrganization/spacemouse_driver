@@ -42,6 +42,9 @@ struct FakeUsb {
   bool plugged = true;
   bool open_fails = false;
   bool stalled = false;
+  bool fail_next_read = false;
+  bool second_device = false;
+  bool first_open_fails = false;
   uint16_t pid = 0xc633;
   int interface = 1;
   int open_handles = 0;
@@ -59,6 +62,16 @@ struct FakeUsb {
     plugged = value;
     reports.clear();
     cv.notify_all();
+  }
+
+  // One failed read while the device can be opened again at once, returns after the driver reopened it
+  bool glitch(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex);
+    const int opens_before = opens;
+    fail_next_read = true;
+    reports.clear();
+    cv.notify_all();
+    return cv.wait_for(lock, timeout, [&] { return opens > opens_before; });
   }
 
   template<typename T>
@@ -82,26 +95,30 @@ public:
   std::vector<DeviceInfo> enumerate() override {
     std::lock_guard<std::mutex> lock(_usb->mutex);
     if (!_usb->plugged) { return { }; }
-    return { { "/dev/fake", 0x256f, _usb->pid, _usb->interface } };
+    std::vector<DeviceInfo> devices = { { "/dev/fake", 0x256f, _usb->pid, _usb->interface } };
+    if (_usb->second_device) { devices.push_back({ "/dev/fake2", 0x256f, _usb->pid, _usb->interface }); }
+    return devices;
   }
 
   std::shared_ptr<DeviceHandle> open(const std::string& path, uint16_t vid, uint16_t pid) override {
     std::lock_guard<std::mutex> lock(_usb->mutex);
     if (!_usb->plugged || _usb->open_fails) { return nullptr; }
+    if (_usb->first_open_fails && path == "/dev/fake") { return nullptr; }
     ++_usb->open_handles;
     ++_usb->opens;
+    _usb->cv.notify_all();
     return std::make_shared<DeviceHandle>(nullptr, *DeviceRegistry::get(vid, pid), path);
   }
 
   int read(std::shared_ptr<DeviceHandle>&, uint8_t* buf, size_t len) override {
     std::unique_lock<std::mutex> lock(_usb->mutex);
     _usb->cv.wait_for(lock, std::chrono::milliseconds(20), [this] {
-        return !_usb->plugged || !_usb->reports.empty();
+        return !_usb->plugged || _usb->fail_next_read || !_usb->reports.empty();
       });
     while (_usb->stalled) {
       _usb->cv.wait_for(lock, std::chrono::milliseconds(5));
     }
-    if (!_usb->plugged) { return -1; }
+    if (!_usb->plugged || std::exchange(_usb->fail_next_read, false)) { return -1; }
     if (_usb->reports.empty()) { return 0; }
     const Report report = std::move(_usb->reports.front());
     _usb->reports.pop_front();

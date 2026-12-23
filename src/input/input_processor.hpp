@@ -29,7 +29,7 @@
 
 namespace spacemouse_driver {
 
-using DataCallback = std::function<void (const Input&, bool error)>;
+using DataCallback = std::function<void (const Input&, bool stick_updated)>;
 
 class InputProcessor
 {
@@ -52,6 +52,9 @@ public:
   // Callback for new data
   void set_data_callback(DataCallback callback);
 
+  // Callback for a failed read, which means the device is gone
+  void set_error_callback(std::function<void()> callback);
+
 private:
   std::shared_ptr<DriverContext> _context;
   std::atomic<bool> _running;
@@ -67,6 +70,7 @@ private:
   // Callback for new data
   std::mutex _callback_mutex;
   DataCallback _data_callback;
+  std::function<void()> _error_callback;
 
   // Buffer for read operations
   static constexpr size_t BUFFER_SIZE = 64;

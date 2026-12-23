@@ -46,7 +46,10 @@ public:
   void stop();
 
   // Process new input data
-  void process_input(const Input& input);
+  void process_input(const Input& input, bool stick_updated);
+
+  // Reports everything as released and ignores input until the next start
+  void release_all();
 
   // Reported in order; a disconnect first releases all buttons and the stick
   void process_connection_change(ConnectionState state);
@@ -83,6 +86,8 @@ private:
   std::vector<ConnectionState> _connection_changes;
   std::condition_variable _input_cv;
   bool _new_input;
+  bool _stick_updated = false;
+  bool _accept_input = true;
   bool _zero_state_reported;
 
   // Config
@@ -93,7 +98,7 @@ private:
   void dispatch_loop();
 
   // Helpers
-  void dispatch_input(const Input& input);
+  void dispatch_input(const Input& input, bool stick_updated);
   template<typename T>
   void invoke(const std::function<void(T)>& registered, const T& value);
 };

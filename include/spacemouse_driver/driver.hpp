@@ -66,7 +66,8 @@ public:
    * @brief Stops the driver and terminates device communication
    *
    * This method gracefully shuts down all driver components and disconnects from the device.
-   * Anything still held is reported as released before this returns.
+   * Anything still held is reported as released at once. If reading is stuck (see time_since_last_poll()),
+   * this blocks until the read returns.
    * It can be called from any thread except from within a callback, where it is ignored.
    */
   void stop();
@@ -86,6 +87,8 @@ public:
 
   /**
    * @brief Registers a callback function for stick input events
+   *
+   * Called only for new axis data: repeatedly while the stick is deflected and once when it returns to neutral.
    *
    * @param callback Function to call
    * @note Only one stick callback can be registered at a time. Calling it again overrides the previous one.
@@ -185,7 +188,6 @@ private:
 
   bool check_not_in_callback(const char* method) const;
   void on_connection_state_change(ConnectionState state, std::shared_ptr<DeviceHandle> device);
-  void on_new_input(const Input& input, bool error);
 };
 
 }  // namespace spacemouse_driver

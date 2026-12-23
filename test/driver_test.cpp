@@ -147,15 +147,78 @@ TEST_F(DriverTest, UnplugReleasesEverythingAndReplugDeliversInput) {
 TEST_F(DriverTest, ImmediateReconnectNeverLosesTheDevice) {
   driver->set_connection_retry_interval(0ms);
   ASSERT_TRUE(connect());
-  for (int i = 0; i < 300; ++i) {
-    usb->set_plugged(false);
-    usb->set_plugged(true);
-    if (i % 3 == 0) { std::this_thread::yield(); }
-    ASSERT_TRUE(eventually([this] {
-        usb->send(STICK_HELD);
-        return driver->read_input().stick == STICK_HELD_VALUE;
-      })) << "input lost after reconnect " << i;
+  for (int i = 1; i <= 300; ++i) {
+    ASSERT_TRUE(usb->glitch(2s)) << "not reopened, round " << i;
+    // A value of its own for every round, so an old one can't pass for new input
+    const auto low = static_cast<uint8_t>(i & 0xff), high = static_cast<uint8_t>(i >> 8);
+    usb->send({ 0x01, low, high, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+    ASSERT_TRUE(eventually([this, i] { return driver->read_input()[Axis::LinearX] == i / 350.0; }))
+      << "input lost, round " << i;
   }
+}
+
+TEST_F(DriverTest, StickCallbackNeedsNewAxisData) {
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  ASSERT_TRUE(eventually([this] { return seen_sticks().size() == 1; }));
+
+  for (const Report& report : { BUTTON1_BITS_DOWN, BUTTON1_CODE_DOWN, Report{ 0x42, 1 }, Report{ 0x01, 1 } }) {
+    usb->send(report);
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_EQ(seen_presses(), (std::vector<bool>{ true }));
+  EXPECT_EQ(seen_sticks().size(), 1u);
+}
+
+TEST_F(DriverTest, AxesAreNotHiddenByAButtonReportInTheSameInterval) {
+  driver->set_callback_interval(100ms);
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  usb->send(BUTTON1_CODE_DOWN);
+  ASSERT_TRUE(eventually([this] { return seen_presses().size() == 1; }));
+  EXPECT_TRUE(eventually([this] { return !seen_sticks().empty(); }));
+  EXPECT_EQ(seen_sticks().front(), STICK_HELD_VALUE);
+}
+
+TEST_F(DriverTest, PendingInputIsDroppedOnUnplug) {
+  driver->set_callback_interval(200ms);
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  usb->send(BUTTON1_CODE_DOWN);
+  ASSERT_TRUE(eventually([this] { return driver->read_input()[Button::Button1]; }));
+  usb->set_plugged(false);
+  std::this_thread::sleep_for(500ms);
+  ASSERT_FALSE(seen_sticks().empty());
+  EXPECT_EQ(seen_sticks().back(), StickInput{ });
+  EXPECT_TRUE(seen_presses().empty() || !seen_presses().back());
+}
+
+TEST_F(DriverTest, StopReleasesBeforeAStuckReadReturns) {
+  ASSERT_TRUE(connect());
+  usb->send(STICK_HELD);
+  usb->send(BUTTON1_CODE_DOWN);
+  ASSERT_TRUE(eventually([this] { return seen_presses().size() == 1 && !seen_sticks().empty(); }));
+  usb->set(&FakeUsb::stalled, true);
+  std::this_thread::sleep_for(50ms);
+
+  std::thread stopper([this] { driver->stop(); });
+  EXPECT_TRUE(eventually([this] {
+      return seen_presses() == std::vector<bool>{ true, false } && seen_sticks().back() == StickInput{ };
+    }, 500ms));
+  usb->set(&FakeUsb::stalled, false);
+  stopper.join();
+}
+
+TEST_F(DriverTest, ModelListFallsBackToTheNextDevice) {
+  usb->set(&FakeUsb::second_device, true);
+  usb->set(&FakeUsb::first_open_fails, true);
+  auto context = std::make_shared<DriverContext>(
+    std::make_unique<FakeHidBackend>(usb), std::make_unique<ConsoleLogger>());
+  context->logger->set_log_level(LogLevel::Error);
+  ModelListConnectionMethod method({ Model::SpaceMouseEnterprise });
+  auto device = method.connect(context);
+  ASSERT_TRUE(device);
+  EXPECT_EQ(device->path, "/dev/fake2");
 }
 
 TEST_F(DriverTest, ConnectionCallbackFollowsTheRelease) {
