@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "connection/connection_manager.hpp"
 #include "connection/connection_method.hpp"
 #include "driver/driver_context.hpp"
 #include "fake_hid_backend.hpp"
@@ -214,6 +215,36 @@ TEST_F(DriverTest, StopReleasesBeforeAStuckReadReturns) {
   EXPECT_EQ(driver->read_input(), Input{ });
   EXPECT_EQ(seen_presses(), (std::vector<bool>{ true, false }));
   EXPECT_EQ(std::count(sticks.begin(), sticks.end(), StickInput{ 100 / 350.0, 0, 0, 0, 0, 0 }), 0);
+}
+
+// Holds the disconnect notification open, so a reconnect always tries to overtake it
+TEST(ConnectionManagerTest, ReconnectWaitsForTheWholeDisconnect) {
+  auto usb = std::make_shared<FakeUsb>();
+  auto context = std::make_shared<DriverContext>(
+    std::make_unique<FakeHidBackend>(usb), std::make_unique<ConsoleLogger>());
+  context->logger->set_log_level(LogLevel::Error);
+  ConnectionManager manager(context, std::make_shared<AnyModelConnectionMethod>());
+  manager.set_connect_retry_interval(0ms);
+  std::mutex mutex;
+  std::vector<ConnectionState> finished;
+  manager.set_state_change_callback([&](ConnectionState state, std::shared_ptr<DeviceHandle>) {
+      if (state == ConnectionState::Disconnected) { std::this_thread::sleep_for(100ms); }
+      std::lock_guard<std::mutex> lock(mutex);
+      finished.push_back(state);
+    });
+  const auto finished_count = [&] {
+      std::lock_guard<std::mutex> lock(mutex);
+      return finished.size();
+    };
+
+  manager.start();
+  ASSERT_TRUE(eventually([&] { return finished_count() == 1; }));
+  manager.disconnect();
+  ASSERT_TRUE(eventually([&] { return finished_count() == 3; }));
+  EXPECT_EQ(finished, (std::vector<ConnectionState>{
+      ConnectionState::Connected, ConnectionState::Disconnected, ConnectionState::Connected }));
+  EXPECT_EQ(usb->get(&FakeUsb::open_handles), 1);
+  manager.stop();
 }
 
 TEST(CallbackDispatcherTest, IgnoresInputAfterReleaseAll) {
