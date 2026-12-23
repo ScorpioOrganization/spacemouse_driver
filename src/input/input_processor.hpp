@@ -75,9 +75,6 @@ private:
 
   // Processing function
   void process_loop();
-
-  // Input parsing
-  Input parse(const uint8_t* data, size_t length, const DeviceConfig& config) const;
 };
 
 }  // namespace spacemouse_driver

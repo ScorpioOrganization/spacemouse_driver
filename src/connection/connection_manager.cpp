@@ -80,7 +80,7 @@ void ConnectionManager::stop() {
     _connect_thread.join();
   }
 
-  if( _state == ConnectionState::Connected) {
+  if (_state == ConnectionState::Connected) {
     disconnect();
   }
 

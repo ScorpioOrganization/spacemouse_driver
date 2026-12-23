@@ -51,14 +51,6 @@ struct DeviceConfig {
   std::array<AxisMapping, AxisCount> axis_mappings;
   std::array<std::optional<ButtonMapping>, ButtonCount> button_mappings{ };
 
-  AxisMapping get_axis_mapping(Axis axis) const {
-    return axis_mappings[*magic_enum::enum_index(axis)];
-  }
-
-  std::optional<ButtonMapping> get_button_mapping(Button button) const {
-    return button_mappings[*magic_enum::enum_index(button)];
-  }
-
   constexpr DeviceConfig(
     Model m, uint16_t v, uint16_t p, std::optional<int> i, int16_t div,
     const std::array<AxisMapping, AxisCount>& axes,

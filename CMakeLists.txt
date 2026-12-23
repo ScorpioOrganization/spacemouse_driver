@@ -10,17 +10,19 @@ if(CMAKE_BUILD_TYPE STREQUAL "Profile")
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pg")
 endif()
 
+option(SPACEMOUSE_DRIVER_BUILD_TESTS "Build the unit tests" OFF)
+
 # ---- Dependencies ----
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(HIDAPI REQUIRED hidapi-hidraw)
 
 include(FetchContent)
-FetchContent_Declare(
+fetchcontent_declare(
     magic_enum
     GIT_REPOSITORY https://github.com/Neargye/magic_enum.git
     GIT_TAG v0.9.5
 )
-FetchContent_MakeAvailable(magic_enum)
+fetchcontent_makeavailable(magic_enum)
 
 # ---- Sources ----
 file(GLOB_RECURSE PUBLIC_HEADERS
@@ -53,6 +55,12 @@ target_link_libraries(spacemouse_driver
 set_target_properties(spacemouse_driver PROPERTIES
     PUBLIC_HEADER "${PUBLIC_HEADERS}"
 )
+
+# ---- Tests ----
+if(SPACEMOUSE_DRIVER_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(test)
+endif()
 
 # ---- Installation ----
 include(GNUInstallDirs)

@@ -19,6 +19,7 @@
 #include "input/input_processor.hpp"
 
 #include "driver/driver_context.hpp"
+#include "input/report_parser.hpp"
 
 namespace spacemouse_driver {
 
@@ -121,7 +122,8 @@ void InputProcessor::process_loop() {
       continue;
     }
 
-    Input curr_input = parse(buf, static_cast<size_t>(res), current_device->config);
+    Input curr_input = apply_report(
+      _last_input.read(), buf, static_cast<size_t>(res), current_device->config);
     _last_input.write(curr_input);
 
     DataCallback callback;
@@ -134,41 +136,6 @@ void InputProcessor::process_loop() {
       callback(curr_input, false);
     }
   }
-}
-
-Input InputProcessor::parse(const uint8_t* data, size_t length, const DeviceConfig& config) const {
-  Input input;
-
-  // Parse axis data
-  for (size_t i = 0; i < AxisCount; ++i) {
-    auto mapping = config.get_axis_mapping(magic_enum::enum_value<Axis>(i));
-    auto raw_data = mapping.parse(data, length);
-    if (!raw_data) { continue; }
-    double normalized_value = static_cast<double>(raw_data.value()) / config.axis_div;
-    input.stick.axis[i] = normalized_value;
-  }
-
-  // Parse button data
-  Input last_input = _last_input.read();
-  for (size_t i = 0; i < ButtonCount; ++i) {
-    auto mapping = config.get_button_mapping(magic_enum::enum_value<Button>(i));
-    if (!mapping) {
-      input.buttons[i] = false;
-      continue;
-    }
-    auto is_pressed = std::visit(
-      [&](const auto& mapping) {
-        return mapping.parse(data, length);
-      }, *mapping);
-
-    if (!is_pressed.has_value()) {
-      input.buttons[i] = last_input.buttons[i];
-      continue;
-    }
-    input.buttons[i] = is_pressed.value();
-  }
-
-  return input;
 }
 
 }  // namespace spacemouse_driver
