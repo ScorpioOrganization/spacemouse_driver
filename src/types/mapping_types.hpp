@@ -18,6 +18,11 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <variant>
+
 #include "spacemouse_driver/input_types.hpp"
 
 namespace spacemouse_driver {
@@ -28,8 +33,8 @@ struct BitMaskMapping {
   uint8_t byte_index;
   uint8_t bit_index;
 
-  std::optional<bool> parse(const uint8_t* data, const size_t) const {
-    if (report_id != data[0]) {
+  std::optional<bool> parse(const uint8_t* data, const size_t length) const {
+    if (report_id != data[0] || byte_index >= length) {
       return std::nullopt;
     }
     return (data[byte_index] & (1 << bit_index)) != 0;
@@ -37,16 +42,19 @@ struct BitMaskMapping {
 };
 
 struct ByteCodeMapping {
+  // Report ID followed by six 16-bit codes of the currently pressed buttons
+  static constexpr size_t REPORT_LENGTH = 13;
+
   Button button;
   uint8_t report_id;
   uint8_t code;
 
   std::optional<bool> parse(const uint8_t* data, const size_t length) const {
-    if (report_id != data[0]) {
+    if (report_id != data[0] || length < REPORT_LENGTH) {
       return std::nullopt;
     }
-    for (size_t i = 1; i < length; ++i) {
-      if (data[i] == code) {
+    for (size_t i = 1; i < REPORT_LENGTH; i += 2) {
+      if (data[i] == code && data[i + 1] == 0) {
         return true;
       }
     }
@@ -63,7 +71,7 @@ struct AxisMapping {
   uint8_t byte_high_idx;
   bool invert;
 
-  std::optional<int16_t> parse(const uint8_t* data, const size_t length) const {
+  std::optional<int> parse(const uint8_t* data, const size_t length) const {
     if (report_id != data[0]) {
       return std::nullopt;
     }
@@ -72,9 +80,8 @@ struct AxisMapping {
     }
     uint8_t byte_low = data[byte_low_idx];
     uint8_t byte_high = data[byte_high_idx];
-    int16_t raw_data = (static_cast<int16_t>(byte_high) << 8) | byte_low;
-    if (invert) { raw_data = -raw_data; }
-    return raw_data;
+    const int raw_data = static_cast<int16_t>((byte_high << 8) | byte_low);
+    return invert ? -raw_data : raw_data;
   }
 };
 

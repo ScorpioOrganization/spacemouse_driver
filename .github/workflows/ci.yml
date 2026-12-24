@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-22.04
+    container: ros:humble-perception
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y ros-humble-ament-cpplint ros-humble-ament-uncrustify ros-humble-ament-lint-cmake
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Run linters
+        shell: bash
+        run: |
+          source /opt/ros/humble/setup.bash
+          files=$(find . -name "*.cpp" -o -name "*.hpp")
+          ament_cpplint $files
+          ament_uncrustify -c ./uncrustify.cfg $files
+          ament_lint_cmake $(find . -name CMakeLists.txt)
+
+  test:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: plain
+            flags: ""
+          - name: address
+            flags: "-fsanitize=address,undefined -g -O1"
+          - name: thread
+            flags: "-fsanitize=thread -g -O1"
+    env:
+      # GCC 11's ThreadSanitizer reports false double locks for condition variables
+      CXX: g++-12
+      TSAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config g++-12 libhidapi-dev libgtest-dev
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Build and test (${{ matrix.name }})
+        run: |
+          # ThreadSanitizer doesn't start with the runner's address randomisation
+          setarch x86_64 -R cmake -S . -B build -DSPACEMOUSE_DRIVER_BUILD_TESTS=ON "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+          setarch x86_64 -R cmake --build build -j4
+          setarch x86_64 -R ctest --test-dir build --output-on-failure --timeout 60

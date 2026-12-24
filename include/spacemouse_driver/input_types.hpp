@@ -94,7 +94,7 @@ constexpr size_t ButtonCount = magic_enum::enum_count<Button>();
  * Values typically range from -1.0 to 1.0, where 0.0 represents no movement.
  */
 struct StickInput {
-  std::array<double, AxisCount> axis;  // Array of axis values indexed by Axis enum
+  std::array<double, AxisCount> axis{ };  // Array of axis values indexed by Axis enum
 
   bool operator==(const StickInput& other) const {
     for (size_t i = 0; i < AxisCount; ++i) {
@@ -129,7 +129,7 @@ using ButtonInput = bool;
  */
 struct Input {
   StickInput stick;  // Current stick position and orientation
-  std::array<ButtonInput, ButtonCount> buttons;  // State of all buttons indexed by Button enum
+  std::array<ButtonInput, ButtonCount> buttons{ };  // State of all buttons indexed by Button enum
 
   bool operator==(const Input& other) const {
     if (stick != other.stick) {

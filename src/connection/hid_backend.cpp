@@ -42,9 +42,11 @@ HidBackend::~HidBackend() {
 }
 
 std::vector<DeviceInfo> HidBackend::enumerate() {
+  std::lock_guard<std::mutex> lock(_hidapi_mutex);
   hid_device_info* devs = hid_enumerate(0x0, 0x0);
   std::vector<DeviceInfo> devices;
   for (hid_device_info* dev = devs; dev; dev = dev->next) {
+    if (!dev->path) { continue; }
     devices.push_back({ dev->path, dev->vendor_id, dev->product_id, dev->interface_number });
   }
   hid_free_enumeration(devs);
@@ -52,6 +54,7 @@ std::vector<DeviceInfo> HidBackend::enumerate() {
 }
 
 std::shared_ptr<DeviceHandle> HidBackend::open(const std::string& path, uint16_t vid, uint16_t pid) {
+  std::lock_guard<std::mutex> lock(_hidapi_mutex);
   bool available = _shared_device_manager->claim_path(path);
   if (!available) {
     return nullptr;

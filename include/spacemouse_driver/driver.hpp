@@ -19,9 +19,10 @@
 #pragma once
 
 #include <memory>
-#include <atomic>
 #include <functional>
 #include <chrono>
+#include <mutex>
+#include <optional>
 
 #include "spacemouse_driver/input_types.hpp"
 #include "spacemouse_driver/connection_state.hpp"
@@ -33,8 +34,8 @@ class ConnectionManager;
 class InputProcessor;
 class CallbackDispatcher;
 class ConnectionMethod;
-class DriverContext;
-class DeviceHandle;
+struct DriverContext;
+struct DeviceHandle;
 
 /**
  * @brief Main driver class for controlling SpaceMouse devices
@@ -65,7 +66,9 @@ public:
    * @brief Stops the driver and terminates device communication
    *
    * This method gracefully shuts down all driver components and disconnects from the device.
-   * It can be called from any thread to stop a running driver.
+   * Anything still held is reported as released at once. If reading is stuck (see time_since_last_poll()),
+   * this blocks until the read returns.
+   * It can be called from any thread except from within a callback, where it is ignored.
    */
   void stop();
 
@@ -85,6 +88,8 @@ public:
   /**
    * @brief Registers a callback function for stick input events
    *
+   * Called only for new axis data: repeatedly while the stick is deflected and once when it returns to neutral.
+   *
    * @param callback Function to call
    * @note Only one stick callback can be registered at a time. Calling it again overrides the previous one.
    */
@@ -97,6 +102,16 @@ public:
    * @param callback Function to call when the button state changes
    */
   void register_button_callback(Button button, std::function<void(ButtonInput)> callback);
+
+  /**
+   * @brief Registers a callback function for connection changes
+   *
+   * On a disconnect it runs after all buttons and the stick have been reported as released.
+   *
+   * @param callback Function to call with the new connection state
+   * @note Only one connection callback can be registered at a time. Calling it again overrides the previous one.
+   */
+  void register_connection_callback(std::function<void(ConnectionState)> callback);
 
   /**
    * @brief Removes the currently registered stick callback
@@ -153,17 +168,26 @@ public:
    */
   std::optional<Model> get_connected_model() const;
 
+  /**
+   * @brief Gets the time since the driver last polled for input
+   *
+   * Stays below about 200 ms while the driver runs, also when no device is connected or nothing is
+   * pressed. A larger value means that reading is stuck and the current input can't be trusted.
+   */
+  std::chrono::milliseconds time_since_last_poll() const;
+
 private:
   std::shared_ptr<DriverContext> _context;
-  std::atomic<bool> _running;
+  std::mutex _lifecycle_mutex;
+  bool _running;
 
   // Component modules
   std::unique_ptr<ConnectionManager> _connection_manager;
   std::unique_ptr<InputProcessor> _input_processor;
   std::unique_ptr<CallbackDispatcher> _callback_dispatcher;
 
+  bool check_not_in_callback(const char* method) const;
   void on_connection_state_change(ConnectionState state, std::shared_ptr<DeviceHandle> device);
-  void on_new_input(const Input& input, bool error);
 };
 
 }  // namespace spacemouse_driver

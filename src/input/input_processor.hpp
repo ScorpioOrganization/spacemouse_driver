@@ -23,15 +23,13 @@
 #include <functional>
 #include <chrono>
 #include <mutex>
-#include <condition_variable>
 
-#include "util/double_buffer.hpp"
 #include "spacemouse_driver/input_types.hpp"
 #include "driver/driver_context.hpp"
 
 namespace spacemouse_driver {
 
-using DataCallback = std::function<void (const Input&, bool error)>;
+using DataCallback = std::function<void (const Input&, bool stick_updated)>;
 
 class InputProcessor
 {
@@ -49,9 +47,13 @@ public:
 
   // Data access
   Input get_latest_input() const;
+  std::chrono::milliseconds time_since_last_poll() const;
 
   // Callback for new data
   void set_data_callback(DataCallback callback);
+
+  // Callback for a failed read, which means the device is gone
+  void set_error_callback(std::function<void()> callback);
 
 private:
   std::shared_ptr<DriverContext> _context;
@@ -61,23 +63,20 @@ private:
   // Device and data
   std::mutex _device_mutex;
   std::shared_ptr<DeviceHandle> _device;
-  DoubleBuffer<Input> _last_input;
-
-  // Config
-  std::atomic<std::chrono::milliseconds> _data_timeout;
+  mutable std::mutex _input_mutex;
+  Input _last_input;
+  std::atomic<std::chrono::steady_clock::time_point> _last_poll{ std::chrono::steady_clock::now() };
 
   // Callback for new data
   std::mutex _callback_mutex;
   DataCallback _data_callback;
+  std::function<void()> _error_callback;
 
   // Buffer for read operations
   static constexpr size_t BUFFER_SIZE = 64;
 
   // Processing function
   void process_loop();
-
-  // Input parsing
-  Input parse(const uint8_t* data, size_t length, const DeviceConfig& config) const;
 };
 
 }  // namespace spacemouse_driver

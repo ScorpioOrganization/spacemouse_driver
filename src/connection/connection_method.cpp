@@ -54,20 +54,16 @@ std::shared_ptr<DeviceHandle> ModelListConnectionMethod::connect(
     context->logger->log("No listed SpaceMouse devices found.");
     return nullptr;
   }
-  std::sort(
+  std::stable_sort(
     candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
       return a.second < b.second;
     });
-  std::shared_ptr<DeviceHandle> result = nullptr;
-  for (const auto& [dev, priority] : candidates) {
-    if (!result) {
-      result = context->hid_backend->open(dev.path, dev.vid, dev.pid);
-      if (result) {
-        continue;
-      }
-    }
+  for (const auto& candidate : candidates) {
+    const auto& dev = candidate.first;
+    auto device = context->hid_backend->open(dev.path, dev.vid, dev.pid);
+    if (device) { return device; }
   }
-  return result;
+  return nullptr;
 }
 
 PathConnectionMethod::PathConnectionMethod(const std::string& path)

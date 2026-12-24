@@ -23,6 +23,7 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include "types/device_types.hpp"
@@ -34,6 +35,8 @@ class HidBackend
 {
 private:
   std::shared_ptr<SharedDeviceManager> _shared_device_manager;
+  // hidapi replaces a global error string in enumerate and open, which isn't thread-safe
+  std::mutex _hidapi_mutex;
 
 public:
   explicit HidBackend(std::shared_ptr<SharedDeviceManager> shared_device_manager);

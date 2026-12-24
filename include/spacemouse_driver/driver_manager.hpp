@@ -28,7 +28,7 @@ namespace spacemouse_driver {
 
 class SharedDeviceManager;
 class Driver;
-class DriverContext;
+struct DriverContext;
 class ConnectionMethod;
 class Logger;
 enum class Model;
